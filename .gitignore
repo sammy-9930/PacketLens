@@ -1,5 +1,6 @@
 /cpp-sniffer
 /sniffer-test
+/sniffer-linux-test
 /*.o
 /build/
 /sniffer-benchmark

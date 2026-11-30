@@ -26,6 +26,10 @@ PCAP_REPLAY_OBJECTS := $(OBJECT_DIR)/src/capture/pcap_replay/pcap_packet_source.
 CLI_OBJECTS := $(OBJECT_DIR)/src/main.o $(OBJECT_DIR)/src/config/config.o $(LINUX_SOCKET_OBJECTS) $(HEX_REPLAY_OBJECTS) $(PCAP_REPLAY_OBJECTS)
 TEST_OBJECTS := $(OBJECT_DIR)/tests/sniffer_test.o $(OBJECT_DIR)/tests/packet_sources_test.o $(OBJECT_DIR)/tests/logger_test.o
 
+LINUX_TEST_OBJECT := $(OBJECT_DIR)/tests/linux_packet_source_test.o
+comma := ,
+LINUX_TEST_WRAPS := $(addprefix -Wl$(comma)--wrap=,if_nametoindex socket bind poll recvfrom getsockopt close)
+
 BENCHMARK_OBJECTS := $(OBJECT_DIR)/benchmarks/capture_benchmark.o
 PACKAGE := build/packetlens-linux-$(shell uname -m).tar.gz
 
@@ -37,6 +41,10 @@ $(BIN_PREFIX)cpp-sniffer: $(CLI_OBJECTS) $(CORE_OBJECTS)
 
 $(BIN_PREFIX)sniffer-test: $(TEST_OBJECTS) $(CORE_OBJECTS) $(LINUX_SOCKET_OBJECTS) $(HEX_REPLAY_OBJECTS) $(PCAP_REPLAY_OBJECTS) $(OBJECT_DIR)/src/config/config.o
 	$(CXX) $(LDFLAGS) -pthread $^ $(GTEST_LIBS) $(SPDLOG_LIBS) $(LDLIBS) -o $@
+
+$(BIN_PREFIX)sniffer-linux-test: $(LINUX_TEST_OBJECT) $(LINUX_SOCKET_OBJECTS) \
+		$(OBJECT_DIR)/src/capture/common/ethernet_frame.o $(LOGGER_OBJECT)
+	$(CXX) $(LDFLAGS) -pthread $(LINUX_TEST_WRAPS) $^ $(GTEST_LIBS) $(SPDLOG_LIBS) $(LDLIBS) -o $@
 
 $(LOGGER_OBJECT): private CPPFLAGS += $(SPDLOG_CFLAGS)
 
@@ -58,8 +66,9 @@ sniffer-benchmark: $(BENCHMARK_OBJECTS) $(CORE_OBJECTS)
 benchmark: sniffer-benchmark
 	./sniffer-benchmark
 
-test: $(BIN_PREFIX)sniffer-test
+test: $(BIN_PREFIX)sniffer-test $(BIN_PREFIX)sniffer-linux-test
 	./$(BIN_PREFIX)sniffer-test
+	./$(BIN_PREFIX)sniffer-linux-test
 
 coverage:
 	$(RM) -r $(COVERAGE_DIR)
@@ -81,6 +90,7 @@ $(PACKAGE): cpp-sniffer README.md config/example.conf
 
 clean:
 	$(RM) -r build
-	$(RM) cpp-sniffer sniffer-test sniffer-benchmark main.o sniffer.o sniffer_test.o
+	$(RM) cpp-sniffer sniffer-test sniffer-linux-test sniffer-benchmark main.o sniffer.o sniffer_test.o
 
--include $(CORE_OBJECTS:.o=.d) $(CLI_OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d) $(BENCHMARK_OBJECTS:.o=.d)
+-include $(CORE_OBJECTS:.o=.d) $(CLI_OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d) \
+         $(BENCHMARK_OBJECTS:.o=.d) $(LINUX_TEST_OBJECT:.o=.d)

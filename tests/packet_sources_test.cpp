@@ -29,7 +29,8 @@ TEST(HexPacketSource, ReadsMixedCaseAndFinalRecordWithoutNewline) {
 }
 
 TEST(HexPacketSource, RejectsInvalidAndOversizedRecords) {
-    for (const auto& record : {std::string("4x"), std::string(2 * 65575 + 2, '4')}) {
+    for (const auto& record : {std::string("4x"), std::string("x4"), std::string("4"),
+                               std::string("50"), std::string(2 * 65575 + 2, '4')}) {
         std::istringstream input(record);
         HexPacketSource source(input);
         Packet packet{};
@@ -46,6 +47,8 @@ TEST(EthernetFrame, StripsStackedVlanTagsAndRejectsTruncatedHeaders) {
 
     EXPECT_FALSE(decode_ethernet_frame(frame, 13, packet));
     EXPECT_FALSE(decode_ethernet_frame(frame, 20, packet));
+    const std::uint8_t length_frame[14] = {};
+    EXPECT_FALSE(decode_ethernet_frame(length_frame, sizeof(length_frame), packet));
     ASSERT_TRUE(decode_ethernet_frame(frame, sizeof(frame), packet));
     EXPECT_EQ(0x86dd, packet.ether_type);
     EXPECT_EQ((std::vector<std::uint8_t>{0x60}), packet.bytes);
@@ -177,4 +180,18 @@ TEST(CaptureConfig, RejectsMalformedOrInconsistentSettings) {
         SCOPED_TRACE(contents);
         EXPECT_THROW(load_config(fixture.write(contents)), std::runtime_error);
     }
+}
+
+TEST(CaptureConfig, ReadsExplicitCookedAndBooleanSettings) {
+    TemporaryInput fixture;
+    const auto config = load_config(fixture.write(
+        "backend=cooked\ninterface=lo\npacket_lines=true\n"
+        "threaded=false\nqueue_capacity=8\nlog_level=error\n"));
+
+    EXPECT_EQ(CaptureBackend::cooked, config.backend);
+    EXPECT_EQ("lo", config.interface);
+    EXPECT_TRUE(config.packet_lines);
+    EXPECT_FALSE(config.threaded);
+    EXPECT_EQ(8u, config.queue_capacity);
+    EXPECT_EQ(LogLevel::error, config.log_level);
 }
