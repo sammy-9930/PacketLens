@@ -5,6 +5,8 @@
 
 #include <string>
 
+class Logger;
+
 enum class IpVersion { v4, v6 };
 
 struct PacketMetadata {
@@ -13,6 +15,9 @@ struct PacketMetadata {
     std::string destination;
     unsigned protocol;
     unsigned length;
+    bool has_ports = false;
+    unsigned source_port = 0;
+    unsigned destination_port = 0;
 };
 
 class PacketDecoder {
@@ -26,8 +31,12 @@ public:
 
 class IpPacketDecoder final : public PacketDecoder {
 public:
+    explicit IpPacketDecoder(Logger* logger = nullptr) : logger_(logger) {}
     // Validate the IP header and extract addresses, protocol number, and IP length.
     bool decode(const Packet& packet, PacketMetadata& metadata) const override;
+
+private:
+    Logger* logger_;
 };
 
 // Decode a packet with the standard IP decoder.

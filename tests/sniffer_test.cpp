@@ -1,4 +1,5 @@
 #include "sniffer/sniffer.h"
+#include "sniffer/logger.h"
 #include "mocks/packet_pipeline.h"
 #include "sniffer/capture/hex_replay/hex_packet_source.h"
 
@@ -290,6 +291,81 @@ TEST(CaptureMetrics, MergesPartialBatchesAndProtocolCountsOnExit) {
         EXPECT_EQ(1u, totals.protocols[6]);
         EXPECT_EQ(1u, totals.protocols[17]);
     }
+}
+
+TEST(ProtocolDecoder, LogsRejectedIpAndSkipsInvalidAuthenticationHeaders) {
+    std::ostringstream log;
+    Logger logger(log);
+    logger.set_level(LogLevel::debug);
+    IpPacketDecoder decoder(&logger);
+    PacketMetadata metadata{};
+    EXPECT_FALSE(decoder.decode({0x0806, {}}, metadata));
+    EXPECT_THAT(log.str(), HasSubstr("IP decoder skipped a non-IP frame"));
+
+    auto packet = ipv6(51);
+    packet.bytes.resize(52);
+    packet.bytes[5] = 12;
+    packet.bytes[40] = 59;
+    EXPECT_FALSE(decoder.decode(packet, metadata));
+    EXPECT_THAT(log.str(), HasSubstr("IPv6 extension header chain is invalid"));
+
+    packet.bytes[41] = 1;
+    ASSERT_TRUE(decoder.decode(packet, metadata));
+    EXPECT_EQ(59u, metadata.protocol);
+    packet.bytes[41] = 2;
+    EXPECT_FALSE(decoder.decode(packet, metadata));
+}
+
+TEST(CaptureLoop, LogsInlineStartupAndFormatterWriteFailure) {
+    std::istringstream input("450000140000000040110000c0000201c6336402");
+    HexPacketSource source(input);
+    IpPacketDecoder decoder;
+    std::ostringstream output;
+    std::ostringstream log;
+    Logger logger(log);
+    logger.set_level(LogLevel::debug);
+    StreamPacketSink sink(output, &logger);
+
+    EXPECT_EQ(1u, run(source, decoder, sink, &logger).decoded);
+    EXPECT_THAT(log.str(), HasSubstr("inline packet output started"));
+    output.setstate(std::ios::badbit);
+    sink.write(PacketMetadata{});
+    EXPECT_THAT(log.str(), HasSubstr("packet formatter could not write"));
+}
+
+TEST(ThreadedCapture, LogsMissingSinkBeforeAndDuringCapture) {
+    std::istringstream input("450000140000000040110000c0000201c6336402");
+    HexPacketSource source(input);
+    IpPacketDecoder decoder;
+    std::ostringstream log;
+    Logger logger(log);
+    logger.set_level(LogLevel::debug);
+    StrictMock<MockPacketSink> sink;
+    EXPECT_CALL(sink, ready()).WillOnce(Return(false)).WillOnce(Return(true)).WillOnce(Return(false));
+
+    EXPECT_EQ(0u, run_threaded(source, decoder, sink, 1, 64, &logger).packets_read);
+    EXPECT_EQ(1u, run_threaded(source, decoder, sink, 1, 64, &logger).packets_read);
+    EXPECT_THAT(log.str(), HasSubstr("threaded capture could not start"));
+    EXPECT_THAT(log.str(), HasSubstr("threaded packet output started"));
+    EXPECT_THAT(log.str(), HasSubstr("packet writer started"));
+    EXPECT_THAT(log.str(), HasSubstr("packet writer stopped because its sink is unavailable"));
+}
+
+TEST(CaptureMetrics, LogsPipelineModeAndPropagatesReporterFailure) {
+    std::ostringstream log;
+    Logger logger(log);
+    logger.set_level(LogLevel::debug);
+    IpPacketDecoder decoder;
+    for (const auto workers : {0u, 1u}) {
+        std::istringstream input;
+        HexPacketSource source(input);
+        EXPECT_THROW(run_metrics(source, decoder, workers,
+                                 [](const ProtocolMetrics&, double, bool) {
+                                     throw std::runtime_error("reporter failed");
+                                 }, 64, false, &logger), std::runtime_error);
+    }
+    EXPECT_THAT(log.str(), HasSubstr("inline metrics started"));
+    EXPECT_THAT(log.str(), HasSubstr("threaded metrics started"));
 }
 
 }  // namespace

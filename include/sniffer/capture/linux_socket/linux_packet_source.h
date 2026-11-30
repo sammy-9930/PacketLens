@@ -5,12 +5,15 @@
 
 #include <atomic>
 
+class Logger;
+
 class LinuxPacketSource final : public PacketSource {
 public:
     enum class Mode { cooked, raw_ethernet };
 
     // Open and bind a Linux packet socket to the requested interface and mode.
-    explicit LinuxPacketSource(const char* interface, Mode mode = Mode::cooked);
+    explicit LinuxPacketSource(const char* interface, Mode mode = Mode::cooked,
+                               Logger* logger = nullptr);
     // Close the owned packet socket.
     ~LinuxPacketSource() override;
 
@@ -27,6 +30,7 @@ public:
 
 private:
     const Mode mode_;
+    Logger* logger_;
     int socket_;
     const std::atomic<bool>* stop_flag_ = nullptr;
     std::uint8_t buffer_[65575 + 14 + 8];  // Full IPv6 packet plus Ethernet header and two VLAN tags.

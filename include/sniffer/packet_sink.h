@@ -3,6 +3,8 @@
 
 #include <iosfwd>
 
+class Logger;
+
 struct PacketMetadata;
 
 // Map an IP protocol number to its display name, or Unknown if it is unmapped.
@@ -21,7 +23,8 @@ public:
 class StreamPacketSink final : public PacketSink {
 public:
     // Borrow the output stream for the lifetime of this sink.
-    explicit StreamPacketSink(std::ostream& output) : output_(output) {}
+    explicit StreamPacketSink(std::ostream& output, Logger* logger = nullptr)
+        : output_(output), logger_(logger) {}
 
     // Check whether the stream can still accept output.
     bool ready() const override;
@@ -30,6 +33,7 @@ public:
 
 private:
     std::ostream& output_;
+    Logger* logger_;
 };
 
 #endif

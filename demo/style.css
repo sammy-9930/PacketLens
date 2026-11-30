@@ -59,3 +59,7 @@ h3 { font-size:1rem; border-top:1px solid #304353; margin:1.1rem 0 0; padding-to
 .source-label { flex-basis:100%; margin:0; overflow-wrap:anywhere; }
 .source-label strong { color:#ecf3f7; margin-right:.4rem; }
 #top-protocol { min-height:3em; }
+
+.traffic-rankings:not([hidden]) { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:1rem; }
+.traffic-rankings ol { padding-left:1.4rem; }
+.traffic-rankings li { display:list-item; overflow-wrap:anywhere; }

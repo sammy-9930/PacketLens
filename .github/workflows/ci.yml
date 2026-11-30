@@ -2,7 +2,7 @@ name: PacketLens CI/CD
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -12,17 +12,61 @@ permissions:
 
 jobs:
   verify:
+    if: github.event.deleted != true
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install test and benchmark libraries
+        with:
+          fetch-depth: 0
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtest-dev libgmock-dev libbenchmark-dev
+          sudo apt-get install -y pkg-config libspdlog-dev libgtest-dev libgmock-dev libbenchmark-dev gcovr
       - name: Build and test
         run: make -j2 all test sniffer-benchmark
       - name: Verify PCAP replay
         run: python3 tests/check_pcap_replay.py
+      - name: Measure code coverage
+        run: make -j2 coverage
+      - name: Upload coverage reports
+        uses: actions/upload-artifact@v7
+        with:
+          name: packetlens-coverage
+          path: build/coverage/report/
+          if-no-files-found: error
+      - name: Test the coverage gate
+        run: python3 tests/check_coverage_test.py
+      - name: Reject line coverage regressions
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          current=build/coverage/report/coverage.xml
+          baseline="$RUNNER_TEMP/packetlens-coverage-base"
+          if [[ "$BASE_SHA" =~ ^0+$ ]]; then
+            if git rev-parse --verify --quiet HEAD^ >/dev/null; then
+              BASE_SHA="$(git merge-base HEAD "origin/$DEFAULT_BRANCH")"
+              if [[ "$BASE_SHA" == "$(git rev-parse HEAD)" ]]; then
+                BASE_SHA="$(git rev-parse HEAD^)"
+              fi
+            else
+              python3 tools/check_coverage.py "$current"
+              exit
+            fi
+          fi
+          if ! git cat-file -e "${BASE_SHA}^{commit}"; then
+            git fetch --no-tags origin "$BASE_SHA"
+          fi
+          git show "$BASE_SHA:Makefile" > "$RUNNER_TEMP/packetlens-base.Makefile"
+          if grep -q '^coverage:' "$RUNNER_TEMP/packetlens-base.Makefile"; then
+            git worktree add --detach "$baseline" "$BASE_SHA"
+            make -C "$baseline" -j2 coverage
+            python3 tools/check_coverage.py "$current" \
+              --baseline "$baseline/build/coverage/report/coverage.xml"
+          else
+            python3 tools/check_coverage.py "$current"
+          fi
       - name: Verify the bundled demo trace
         run: |
           python3 demo/generate_trace.py

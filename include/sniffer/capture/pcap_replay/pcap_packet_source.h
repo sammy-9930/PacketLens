@@ -6,10 +6,12 @@
 #include <fstream>
 #include <string>
 
+class Logger;
+
 class PcapPacketSource final : public PacketSource {
 public:
     // Open a classic Ethernet PCAP and validate its file header.
-    explicit PcapPacketSource(const std::string& path);
+    explicit PcapPacketSource(const std::string& path, Logger* logger = nullptr);
     // Read the next record and strip Ethernet framing. Return false at clean EOF.
     bool next(Packet& packet) override;
 
@@ -19,6 +21,7 @@ private:
 
     std::ifstream input_;
     std::string path_;
+    Logger* logger_;
     bool little_endian_ = false;
     unsigned snap_length_ = 0;
     std::vector<std::uint8_t> frame_;
