@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# Allocate versions in main-push order, even when several PRs merge close together.
+concurrency:
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'packetlens-main-ci' || github.run_id }}
+  queue: max
+
 jobs:
   verify:
     if: github.event.deleted != true
@@ -36,6 +41,8 @@ jobs:
           if-no-files-found: error
       - name: Test the coverage gate
         run: python3 tests/check_coverage_test.py
+      - name: Test release version selection
+        run: python3 tests/release_version_test.py
       - name: Reject line coverage regressions
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         env:
@@ -90,6 +97,80 @@ jobs:
         uses: actions/upload-pages-artifact@v4
         with:
           path: build/pages
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select release version
+        id: version
+        shell: bash
+        run: |
+          merge_bumps="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls?per_page=100" |
+            jq -r --arg sha "$GITHUB_SHA" '
+            .[] | select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha)
+            | if any(.labels[]; .name == "release:major") then "major" else "minor" end
+          ')"
+          if [[ -z "$merge_bumps" ]]; then
+            echo "The push has no associated merged PR into main."
+            exit 0
+          fi
+          bump=minor
+          if grep -qx major <<< "$merge_bumps"; then
+            bump=major
+          fi
+
+          tag="$(git tag --points-at "$GITHUB_SHA" | python3 tools/release_version.py latest)"
+          if [[ -z "$tag" ]]; then
+            latest="$(git tag --list | python3 tools/release_version.py latest)"
+            if [[ -n "$latest" ]] && git merge-base --is-ancestor "$GITHUB_SHA" "$latest"; then
+              echo "A newer commit already has a release tag."
+              exit 0
+            fi
+            tag="$(git tag --list | python3 tools/release_version.py "$bump")"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Download verified Linux CLI archive
+        if: steps.version.outputs.tag != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: packetlens-linux-x86_64.tar.gz
+          path: build/release
+      - name: Publish GitHub Release
+        if: steps.version.outputs.tag != ''
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          archive=build/release/packetlens-linux-x86_64.tar.gz
+          if release="$(gh release view "$TAG" --json isDraft,targetCommitish)"; then
+            if [[ "$(jq -r '.isDraft' <<< "$release")" == false ]]; then
+              if [[ "$(git rev-list -n 1 "$TAG")" != "$GITHUB_SHA" ]]; then
+                echo "::error::$TAG already points to a different commit."
+                exit 1
+              fi
+              echo "$TAG has already been published."
+              exit 0
+            fi
+            if [[ "$(jq -r '.targetCommitish' <<< "$release")" != "$GITHUB_SHA" ]]; then
+              echo "::error::Draft $TAG targets a different commit."
+              exit 1
+            fi
+            gh release upload "$TAG" "$archive" --clobber
+            gh release edit "$TAG" --draft=false
+          else
+            gh release create "$TAG" "$archive" --target "$GITHUB_SHA" --title "PacketLens $TAG" \
+              --generate-notes --notes 'The Linux CLI archive targets Ubuntu 24.04 x86-64 and requires `libspdlog1.12`.'
+          fi
 
   publish-container:
     if: github.ref == 'refs/heads/main'
