@@ -1,4 +1,5 @@
 #include "packet_output.h"
+#include "sniffer/logger.h"
 
 #include <utility>
 
@@ -22,8 +23,8 @@ bool BatchedWorkerOutput::publish() {
     return accepted;
 }
 
-PacketOutput::PacketOutput(PacketSink& sink, WorkerQueues& input)
-    : sink_(sink), input_(input), writer_([this] { write(); }) {}
+PacketOutput::PacketOutput(PacketSink& sink, WorkerQueues& input, Logger* logger)
+    : sink_(sink), input_(input), logger_(logger), writer_([this] { write(); }) {}
 
 PacketOutput::~PacketOutput() {
     join();
@@ -53,10 +54,12 @@ void PacketOutput::join() {
 
 void PacketOutput::write() {
     try {
+        if (logger_) logger_->debug("packet writer started");
         ResultBatch batch;
         while (results_.pop(batch, [] { return true; })) {
             for (const auto& result : batch) {
                 if (!sink_.ready()) {
+                    if (logger_) logger_->warn("packet writer stopped because its sink is unavailable");
                     cancel();
                     return;
                 }

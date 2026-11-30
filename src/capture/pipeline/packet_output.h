@@ -35,7 +35,7 @@ private:
 class PacketOutput {
 public:
     // Start the writer. The sink and input queues must outlive this object.
-    PacketOutput(PacketSink& sink, WorkerQueues& input);
+    PacketOutput(PacketSink& sink, WorkerQueues& input, Logger* logger);
     // Close the result queue and join the writer during scope exit.
     ~PacketOutput();
 
@@ -54,6 +54,7 @@ private:
 
     PacketSink& sink_;
     WorkerQueues& input_;
+    Logger* logger_;
     BoundedQueue<ResultBatch> results_{64};
     CaptureMetrics written_;
     std::exception_ptr error_;

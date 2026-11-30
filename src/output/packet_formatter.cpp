@@ -1,4 +1,5 @@
 #include "sniffer/sniffer.h"
+#include "sniffer/logger.h"
 
 #include <ostream>
 
@@ -25,6 +26,9 @@ void StreamPacketSink::write(const PacketMetadata& metadata) {
            << metadata.source << " -> " << metadata.destination
            << " protocol=" << protocol_name(metadata.protocol)
            << '(' << metadata.protocol << ") bytes=" << metadata.length << '\n';
+    if (logger_ && !output_) {
+        logger_->warn("packet formatter could not write to the output stream");
+    }
 }
 
 bool print_packet(const Packet& packet, std::ostream& output) {

@@ -19,7 +19,22 @@ std::string trim(const std::string& text) {
 
 }  // namespace
 
-CaptureConfig load_config(const std::string& path) {
+bool parse_log_level(const std::string& value, LogLevel& level) {
+    if (value == "error") {
+        level = LogLevel::error;
+    } else if (value == "warn") {
+        level = LogLevel::warn;
+    } else if (value == "debug") {
+        level = LogLevel::debug;
+    } else if (value == "info") {
+        level = LogLevel::info;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+CaptureConfig load_config(const std::string& path, Logger* logger) {
     std::ifstream input(path);
     if (!input) {
         throw std::runtime_error("cannot open config file " + path);
@@ -60,6 +75,10 @@ CaptureConfig load_config(const std::string& path) {
             } else {
                 throw error("backend must be cooked, raw, hex-stdin, or pcap");
             }
+        } else if (key == "log_level") {
+            if (!parse_log_level(value, config.log_level)) {
+                throw error("log_level must be error, warn, info, or debug");
+            }
         } else if (key == "interface") {
             if (value.empty() || value.find_first_of(" \t\r") != std::string::npos ||
                 value.find('\0') != std::string::npos) {
@@ -93,7 +112,7 @@ CaptureConfig load_config(const std::string& path) {
             }
             (key == "cpus" ? config.cpus : config.queue_capacity) = count;
         } else if (key == "threaded" || key == "stats" || key == "metrics_only" ||
-                   key == "packet_lines") {
+                   key == "packet_lines" || key == "top_traffic") {
             if (value != "true" && value != "false") {
                 throw error(key + " must be true or false");
             }
@@ -104,6 +123,8 @@ CaptureConfig load_config(const std::string& path) {
                 config.stats = enabled;
             } else if (key == "metrics_only") {
                 config.metrics_only = enabled;
+            } else if (key == "top_traffic") {
+                config.top_traffic = enabled;
             } else {
                 config.packet_lines = enabled;
             }
@@ -127,6 +148,10 @@ CaptureConfig load_config(const std::string& path) {
         }
     } else if (config.interface.empty()) {
         throw std::runtime_error(path + ": an interface is required for socket capture");
+    }
+    if (logger) {
+        logger->set_level(config.log_level);
+        logger->debug("configuration loaded");
     }
     return config;
 }

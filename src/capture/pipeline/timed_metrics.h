@@ -21,6 +21,9 @@ public:
             ++pending_.decoded;
             pending_.decoded_ip_bytes += metadata.length;
             ++pending_.protocols.at(metadata.protocol);
+            if (track_traffic_) {
+                record_traffic(metadata);
+            }
         } else {
             ++pending_.skipped;
         }
@@ -43,12 +46,47 @@ public:
 
     // Merge and clear the published slot so later intervals only see new counts.
     void drain(ProtocolMetrics& interval) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        add(interval, published_);
-        published_ = {};
+        ProtocolMetrics snapshot;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            std::swap(snapshot, published_);
+        }
+        add(interval, snapshot);
     }
 
+    void track_traffic(bool enabled) { track_traffic_ = enabled; }
+
 private:
+    void record_traffic(const PacketMetadata& packet) {
+        const auto count = [&](TrafficCount& entry) {
+            ++entry.packets;
+            entry.bytes += packet.length;
+        };
+        count(pending_.sources[packet.source]);
+        count(pending_.destinations[packet.destination]);
+
+        const auto endpoint = [&](const std::string& address, unsigned port) {
+            if (!packet.has_ports) {
+                return address;
+            }
+            const auto suffix = ":" + std::to_string(port);
+            return packet.version == IpVersion::v6 ? "[" + address + "]" + suffix
+                                                  : address + suffix;
+        };
+        const auto flow = std::string(protocol_name(packet.protocol)) + "(" + std::to_string(packet.protocol)
+            + ") " + endpoint(packet.source, packet.source_port) + " -> "
+            + endpoint(packet.destination, packet.destination_port);
+        count(pending_.flows[flow]);
+    }
+
+    static void merge_counts(TrafficCounts& target, const TrafficCounts& delta) {
+        for (const auto& item : delta) {
+            auto& count = target[item.first];
+            count.packets += item.second.packets;
+            count.bytes += item.second.bytes;
+        }
+    }
+
     // Add packet, byte, and protocol counts from one snapshot into another.
     static void add(ProtocolMetrics& target, const ProtocolMetrics& delta) {
         target.decoded += delta.decoded;
@@ -57,8 +95,12 @@ private:
         for (std::size_t i = 0; i < target.protocols.size(); ++i) {
             target.protocols[i] += delta.protocols[i];
         }
+        merge_counts(target.sources, delta.sources);
+        merge_counts(target.destinations, delta.destinations);
+        merge_counts(target.flows, delta.flows);
     }
 
+    bool track_traffic_ = false;
     std::mutex mutex_;
     ProtocolMetrics pending_;  // Owned by the worker.
     ProtocolMetrics published_;  // Shared with the reporter under mutex_.
@@ -67,8 +109,13 @@ private:
 class TimedMetrics {
 public:
     // Allocate one slot per decoder and start the periodic reporter.
-    TimedMetrics(unsigned slots, const MetricsReporter& reporter)
-        : slots_(slots), reporter_(reporter), timer_([this] { report(); }) {}
+    TimedMetrics(unsigned slots, const MetricsReporter& reporter, bool track_traffic)
+        : slots_(slots), reporter_(reporter) {
+        for (auto& slot : slots_) {
+            slot.track_traffic(track_traffic);
+        }
+        timer_ = std::thread([this] { report(); });
+    }
 
     // Stop and join the reporter if the caller exits before finish.
     ~TimedMetrics() { join(); }

@@ -74,6 +74,24 @@
       </div>
     </section>
   </div>
+  <section id="traffic-panel" class="panel run-guide" aria-labelledby="traffic-title" hidden>
+    <h2 id="traffic-title">Top talkers and flows</h2>
+    <p id="traffic-status" class="hint"></p>
+    <div id="traffic-rankings" class="traffic-rankings" hidden>
+      <div>
+        <h3 id="sources-title">Source IPs</h3>
+        <ol id="top_sources" aria-labelledby="sources-title"></ol>
+      </div>
+      <div>
+        <h3 id="destinations-title">Destination IPs</h3>
+        <ol id="top_destinations" aria-labelledby="destinations-title"></ol>
+      </div>
+      <div>
+        <h3 id="flows-title">Flows</h3>
+        <ol id="top_flows" aria-labelledby="flows-title"></ol>
+      </div>
+    </div>
+  </section>
   <p class="note">The bundled trace uses one-second bins of synthetic traffic. Rates follow replay time so changing playback speed leaves the reported rates consistent. IP throughput includes decoded headers and payloads.</p>
   <details class="panel run-guide">
     <summary>Compare worker queue sizes</summary>
@@ -98,11 +116,11 @@
     <p>Press <strong>Play</strong> above. The bundled trace runs offline in a browser on Linux, Windows, or macOS.</p>
 
     <h3>Build the sniffer and replay a capture</h3>
-    <p>From the repository root on Linux, use GNU Make, a C++14 compiler, and Python 3.</p>
-    <pre><code>cd projects/packet-sniffer
+    <p>From the repository root on Linux, use GNU Make, a C++14 compiler, pkg-config, spdlog development headers, and Python 3.</p>
+    <pre><code>cd projects/PacketLens
 make
 python3 benchmarks/replay.py --write-pcap sample.pcap
-./cpp-sniffer --threaded --metrics-only --pcap sample.pcap &gt; capture.jsonl</code></pre>
+./cpp-sniffer --threaded --top-traffic --metrics-only --pcap sample.pcap &gt; capture.jsonl</code></pre>
     <p>Choose <strong>Open metrics file</strong> above and select <code>capture.jsonl</code>. A fast offline replay may produce just one interval.</p>
 
     <h3>What capture threads mean</h3>
@@ -110,7 +128,7 @@ python3 benchmarks/replay.py --write-pcap sample.pcap
 
     <h3>Record live loopback traffic on Linux</h3>
     <p>Run <code>sudo ./cpp-sniffer lo</code> to see throughput, packet totals, and protocol counts in the terminal about once per second. Use the command below to save dashboard metrics.</p>
-    <p>Run this command from the packet-sniffer directory. Generate traffic with <code>ping -c 5 127.0.0.1</code> in another terminal, then press <kbd>Ctrl</kbd>+<kbd>C</kbd> to finish the recording.</p>
+    <p>Run this command from the PacketLens directory. Generate traffic with <code>ping -c 5 127.0.0.1</code> in another terminal, then press <kbd>Ctrl</kbd>+<kbd>C</kbd> to finish the recording.</p>
     <pre><code>sudo ./cpp-sniffer --threaded --metrics-only lo &gt; loopback.jsonl</code></pre>
     <p>Open <code>loopback.jsonl</code> in the dashboard to replay the recording.</p>
   </details>

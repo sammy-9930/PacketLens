@@ -1,5 +1,6 @@
 #include "sniffer/capture/linux_socket/linux_packet_source.h"
 #include "sniffer/capture/common/ethernet_frame.h"
+#include "sniffer/logger.h"
 
 #include <arpa/inet.h>
 #include <linux/if_ether.h>
@@ -13,7 +14,9 @@
 #include <cerrno>
 #include <system_error>
 
-LinuxPacketSource::LinuxPacketSource(const char* interface, Mode mode) : mode_(mode) {
+LinuxPacketSource::LinuxPacketSource(const char* interface, Mode mode, Logger* logger)
+    : mode_(mode), logger_(logger) {
+    if (logger_) logger_->debug("resolving Linux capture interface");
     const unsigned index = if_nametoindex(interface);
     if (!index) {
         throw std::system_error(errno, std::generic_category(), interface);
@@ -71,7 +74,7 @@ bool LinuxPacketSource::next(Packet& packet) {
             if (address.sll_hatype != ARPHRD_ETHER && address.sll_hatype != ARPHRD_LOOPBACK) {
                 continue;
             }
-            if (!decode_ethernet_frame(buffer_, static_cast<std::size_t>(size), packet)) {
+            if (!decode_ethernet_frame(buffer_, static_cast<std::size_t>(size), packet, logger_)) {
                 continue;
             }
             return true;

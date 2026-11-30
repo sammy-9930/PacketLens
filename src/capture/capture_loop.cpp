@@ -1,6 +1,9 @@
 #include "sniffer/sniffer.h"
+#include "sniffer/logger.h"
 
-CaptureMetrics run(PacketSource& source, const PacketDecoder& decoder, PacketSink& sink) {
+CaptureMetrics run(PacketSource& source, const PacketDecoder& decoder, PacketSink& sink,
+                   Logger* logger) {
+    if (logger) logger->debug("inline packet output started");
     // Reuse the packet buffer and metadata across capture iterations.
     CaptureMetrics metrics;
     Packet packet{};

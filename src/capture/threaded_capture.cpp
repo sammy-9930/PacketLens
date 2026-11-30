@@ -1,4 +1,5 @@
 #include "sniffer/sniffer.h"
+#include "sniffer/logger.h"
 
 #include "pipeline/worker_queues.h"
 #include "pipeline/packet_output.h"
@@ -132,23 +133,26 @@ unsigned available_capture_cpus() {
 }
 
 CaptureMetrics run_threaded(PacketSource& source, const PacketDecoder& decoder, PacketSink& sink,
-                            unsigned workers, std::size_t queue_capacity) {
+                            unsigned workers, std::size_t queue_capacity, Logger* logger) {
     if (workers == 0) {
         throw std::invalid_argument("threaded capture requires at least one worker");
     }
     if (!sink.ready()) {
+        if (logger) logger->warn("threaded capture could not start because its sink is unavailable");
         return {};
     }
 
     WorkerQueues queue(workers, queue_capacity);
-    PacketOutput output(sink, queue);
+    if (logger) logger->debug("threaded packet output started");
+    PacketOutput output(sink, queue, logger);
     return run_workers(source, decoder, workers, queue, output);
 }
 
 CaptureMetrics run_metrics(PacketSource& source, const PacketDecoder& decoder,
                            unsigned workers, const MetricsReporter& reporter,
-                           std::size_t queue_capacity) {
-    TimedMetrics output(workers ? workers : 1, reporter);
+                           std::size_t queue_capacity, bool track_traffic, Logger* logger) {
+    if (logger) logger->debug(workers ? "threaded metrics started" : "inline metrics started");
+    TimedMetrics output(workers ? workers : 1, reporter, track_traffic);
     if (workers) {
         WorkerQueues queue(workers, queue_capacity);
         return run_workers(source, decoder, workers, queue, output);

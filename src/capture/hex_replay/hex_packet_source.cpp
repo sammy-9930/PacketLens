@@ -1,4 +1,5 @@
 #include "sniffer/capture/hex_replay/hex_packet_source.h"
+#include "sniffer/logger.h"
 
 #include <istream>
 #include <stdexcept>
@@ -25,7 +26,10 @@ bool HexPacketSource::next(Packet& packet) {
         auto length = input_.gcount();
         if (!input_.eof()) --length;  // gcount includes a consumed newline.
         if (length > 0 && line[length - 1] == '\r') --length;
-        if (length == 0) continue;
+        if (length == 0) {
+            if (logger_) logger_->debug("hex replay skipped a blank line");
+            continue;
+        }
 
         const auto invalid = [this] {
             return std::runtime_error("invalid hex IP packet on line " +
@@ -50,5 +54,6 @@ bool HexPacketSource::next(Packet& packet) {
         throw std::runtime_error("cannot read hex IP packet on line " +
                                  std::to_string(line_number_ + 1));
     }
+    if (logger_) logger_->debug("hex replay reached end of input");
     return false;
 }

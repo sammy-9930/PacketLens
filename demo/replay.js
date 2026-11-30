@@ -7,6 +7,7 @@ const speed = element("speed");
 const chart = element("chart");
 const context = chart.getContext("2d");
 const number = new Intl.NumberFormat();
+const trafficRankings = ["top_sources", "top_destinations", "top_flows"];
 const protocolNames = new Map([
     ["1", "ICMP"], ["2", "IGMP"], ["6", "TCP"], ["17", "UDP"],
     ["50", "ESP"], ["58", "ICMPv6"], ["59", "No Next"], ["132", "SCTP"]
@@ -124,6 +125,23 @@ function describeProtocol(bin, packets) {
         + `${number.format(packets)} packets (${Math.round(100 * largest / packets)}%).`;
 }
 
+function renderTraffic(bin) {
+    if (element("traffic-panel").hidden) return;
+    const hasTraffic = trafficRankings.some((key) => bin?.[key]?.length);
+    element("traffic-rankings").hidden = !hasTraffic;
+    element("traffic-status").textContent = hasTraffic ? "Ranked by IP bytes in the selected interval."
+        : bin ? "No ranked traffic in this interval." : "Select an interval to see its rankings.";
+    for (const key of trafficRankings) {
+        const list = element(key);
+        list.replaceChildren();
+        for (const entry of bin?.[key] ?? []) {
+            const item = document.createElement("li");
+            item.textContent = `${entry.label} · ${number.format(entry.bytes)} IP bytes · ${number.format(entry.packets)} packets`;
+            list.append(item);
+        }
+    }
+}
+
 function render() {
     const bin = bins[cursor - 1];
     const packets = packetCounts[cursor - 1] ?? 0;
@@ -139,6 +157,7 @@ function render() {
     slider.setAttribute("aria-valuetext", formatTime(timeline[cursor]));
     updateBars(protocolBars, bin?.protocols, packets);
     updateBars(applicationBars, bin?.applications, packets);
+    renderTraffic(bin);
     const finding = selectedBurst && selectedBurst.index === cursor - 1
         ? selectedBurst : null;
     let message = "";
@@ -199,6 +218,8 @@ function setTrace(nextBins, recording = null) {
         ...protocols, ...Array.from(extraProtocols, (name) => [name, "#aabcc9"])
     ]);
     element("application-panel").hidden = imported;
+    element("traffic-panel").hidden = !bins.some((bin) =>
+        trafficRankings.some((key) => Array.isArray(bin[key])));
     element("guided-replay").hidden = imported;
     selectedBurst = null;
     element("sample").hidden = !imported;
@@ -212,7 +233,8 @@ function setTrace(nextBins, recording = null) {
 function parseMetrics(text) {
     const lines = text.trim().split(/\r?\n/);
     return lines.map((line) => {
-        const { seconds, bytes, protocols: counts, decoded } = JSON.parse(line);
+        const interval = JSON.parse(line);
+        const { seconds, bytes, protocols: counts, decoded } = interval;
         if (!Number.isFinite(seconds) || seconds <= 0 || !Number.isSafeInteger(bytes) ||
             bytes < 0 || !Number.isFinite(bytes * 8 / seconds) ||
             !counts || typeof counts !== "object" || Array.isArray(counts)) {
@@ -232,7 +254,19 @@ function parseMetrics(text) {
         if (packets !== decoded || !Number.isSafeInteger(packets)) {
             throw new Error("protocol counts do not match decoded packets");
         }
-        return { seconds, bytes, protocols: mapped };
+        const bin = { seconds, bytes, protocols: mapped };
+        for (const key of trafficRankings) {
+            if (!(key in interval)) continue;
+            const entries = interval[key];
+            if (!Array.isArray(entries) || entries.length > 5 || entries.some((entry) =>
+                !entry || typeof entry.label !== "string" ||
+                !Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || entry.bytes > bytes ||
+                !Number.isSafeInteger(entry.packets) || entry.packets < 1 || entry.packets > decoded)) {
+                throw new Error("invalid traffic ranking");
+            }
+            bin[key] = entries;
+        }
+        return bin;
     });
 }
 

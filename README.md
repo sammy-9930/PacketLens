@@ -26,11 +26,13 @@ processing more packets per second and keeping handoff latency low.
 ## Build and capture
 
 From the repository root, enter the project directory and build with GNU
-Make and a C++14 compiler on Linux. For live capture, use an interface
+Make, a C++14 compiler, pkg-config, and spdlog on Linux. On Ubuntu 24.04,
+install the build dependencies with `sudo apt install g++ make pkg-config libspdlog-dev`.
+For live capture, use an interface
 you are authorized to monitor. The live backend requires `CAP_NET_RAW`.
 
 ```sh
-cd projects/packet-sniffer
+cd projects/PacketLens
 make
 sudo ./cpp-sniffer lo
 ```
@@ -67,6 +69,47 @@ Adding `> capture.jsonl` to a metrics-only command saves its stdout for
 dashboard import. If you also pass `--stats`, the final session summary
 still appears on stderr.
 
+### Diagnostic logging
+
+The CLI shares a [Logger](include/sniffer/logger.h) across capture, decoding,
+and output. Diagnostics go to stderr with UTC timestamps. Set the threshold
+with `--log-level LEVEL` before the capture backend or `log_level = LEVEL`
+in a config file. Each level also includes messages at higher severity.
+
+| Level | Diagnostics |
+| --- | --- |
+| `error` (default) | Invalid settings and capture or output failures. |
+| `warn` | Unavailable packet sinks and writes that fail. |
+| `info` | Capture startup, shutdown, and session counters. |
+| `debug` | Configuration, backend and pipeline details, and reasons packets were skipped. |
+
+Debug output can be frequent on a busy interface. Capture summaries, packet
+lines, and JSONL go to stdout. With `--stats`, diagnostics share stderr with
+the stats line.
+
+```sh
+./cpp-sniffer --log-level info --metrics-only --pcap sample.pcap > capture.jsonl 2> capture.log
+```
+
+### Top talkers and flows
+
+Pass `--top-traffic` before the capture backend, or set `top_traffic = true`
+in a config file. Console summaries and JSONL recordings include the five
+busiest source IPs, destination IPs, and directional flows per interval.
+Rankings use decoded IP bytes, with packet count breaking ties. A flow groups
+packets by source and destination IP, IP protocol, and TCP or UDP ports
+when available. Other protocols and fragments without transport headers
+are grouped by address pair and protocol. Reverse traffic is a separate flow.
+
+```sh
+./cpp-sniffer --top-traffic --metrics-only --pcap sample.pcap > capture.jsonl
+```
+
+Open `capture.jsonl` in `demo/index.html` and select an interval to see
+its rankings. Tracking is opt-in because it stores counters for the distinct
+endpoints and flows seen in each reporting interval. PCAP replay intervals
+still follow processing time.
+
 ## Unit tests
 
 Install the GoogleTest and GoogleMock development packages (for example,
@@ -78,6 +121,18 @@ interface. Run the tests without capture privileges.
 ```sh
 make test
 ```
+
+### Code coverage
+
+Install `gcovr` and run `make coverage` with GCC. The target builds a separate
+instrumented CLI and test binary, runs the C++ unit tests and CLI integration
+tests, and writes HTML and Cobertura XML reports to `build/coverage/report/`.
+CI uploads both reports as the `packetlens-coverage` artifact. The gate fails
+a push or pull request when line coverage drops by at least one percentage
+point. It compares the new report with the previous push tip or the pull
+request base commit. For new branches, it uses the merge base with the default
+branch. Commits that predate the coverage target use the initial measured
+baseline of 868 covered lines out of 995.
 
 ## Project layout
 
@@ -190,8 +245,10 @@ are ignored.
 | `backend` | `cooked` (default), `raw`, `hex-stdin`, or `pcap` |
 | `interface` | A Linux interface name such as `lo`. Required for `cooked` and `raw`. Omit for replay. |
 | `pcap_file` | Path to a capture file, relative to the working directory or absolute. Required for `pcap`. |
+| `log_level` | `error` (default), `warn`, `info`, or `debug`. |
 | `stats` | `true` or `false` (default) |
 | `metrics_only` | `true` emits periodic JSON metrics. Defaults to `false`. |
+| `top_traffic` | `true` includes traffic rankings in summary or JSON output. Defaults to `false`. |
 | `packet_lines` | `true` prints one line per packet. Defaults to `false`. Enable only one of `packet_lines` and `metrics_only`. |
 | `threaded` | `true` uses two total threads and `false` (default) uses one, unless `cpus` is set. |
 | `cpus` | Total capture threads, including the receiver. Use a positive integer or `auto` for all logical CPUs available through the process affinity mask. |
@@ -335,6 +392,12 @@ Open `demo/index.html` and select `capture.jsonl` under **Open metrics file**. T
 trace is still available from the same page.
 
 
+### Pull request workflow
+
+Push changes to a feature branch and open a pull request targeting `main`.
+Direct pushes to `main` are prohibited. Pull requests must pass the `verify`
+CI job before merge, including the line coverage check.
+
 ### CI and GitHub Pages
 
 The **PacketLens CI/CD** workflow builds the
@@ -345,7 +408,8 @@ check locally with `make` followed by `python3 tests/check_pcap_replay.py`.
 
 After the checks pass, download `packetlens-linux-x86_64.tar.gz` from the
 run's **Artifacts** section. The archive contains the Ubuntu 24.04 x86-64
-CLI, the example configuration, and this README. To build the archive
+CLI, the example configuration, and this README. To run the packaged
+CLI on Ubuntu 24.04, install `libspdlog1.12`. To build the archive
 locally, run `make package` and look in `build/`.
 
 Successful runs on `main` also publish the CLI container to
