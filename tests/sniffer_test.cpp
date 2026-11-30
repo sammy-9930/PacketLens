@@ -1,6 +1,8 @@
 #include "sniffer/sniffer.h"
 #include "sniffer/logger.h"
 #include "mocks/packet_pipeline.h"
+#include "../src/capture/pipeline/bounded_queue.h"
+#include "../src/capture/pipeline/timed_metrics.h"
 #include "sniffer/capture/hex_replay/hex_packet_source.h"
 
 #include <gmock/gmock.h>
@@ -366,6 +368,126 @@ TEST(CaptureMetrics, LogsPipelineModeAndPropagatesReporterFailure) {
     }
     EXPECT_THAT(log.str(), HasSubstr("inline metrics started"));
     EXPECT_THAT(log.str(), HasSubstr("threaded metrics started"));
+}
+
+TEST(ProtocolDecoder, ReadsPortsOnlyFromTheFirstIpv6Fragment) {
+    auto packet = ipv6(44);
+    packet.bytes.resize(56);
+    packet.bytes[5] = 16;
+    packet.bytes[40] = 17;
+    packet.bytes[43] = 1;  // More fragments, zero offset.
+    packet.bytes[48] = 0x04;
+    packet.bytes[49] = 0xd2;
+    packet.bytes[51] = 53;
+
+    PacketMetadata metadata{};
+    ASSERT_TRUE(decode_packet(packet, metadata));
+    EXPECT_TRUE(metadata.has_ports);
+    EXPECT_EQ(1234u, metadata.source_port);
+    EXPECT_EQ(53u, metadata.destination_port);
+
+    packet.bytes[43] = 8;  // Nonzero fragment offset.
+    ASSERT_TRUE(decode_packet(packet, metadata));
+    EXPECT_EQ(17u, metadata.protocol);
+    EXPECT_FALSE(metadata.has_ports);
+}
+
+TEST(ProtocolDecoder, RejectsTruncatedIpv6HeadersPayloadsAndExtensions) {
+    PacketMetadata metadata{};
+    auto packet = ipv6(60);
+    packet.bytes[5] = 8;
+    EXPECT_FALSE(decode_packet(packet, metadata));
+
+    packet.bytes[5] = 4;
+    packet.bytes.resize(44);
+    EXPECT_FALSE(decode_packet(packet, metadata));
+
+    packet.bytes.resize(39);
+    EXPECT_FALSE(decode_packet(packet, metadata));
+    packet.bytes.resize(40);
+    packet.bytes[0] = 0x40;
+    EXPECT_FALSE(decode_packet(packet, metadata));
+}
+
+TEST(BoundedQueue, RejectsZeroCapacityAndLetsAnIdleConsumerStop) {
+    using capture_pipeline::BoundedQueue;
+    EXPECT_THROW(BoundedQueue<int>(0), std::invalid_argument);
+
+    BoundedQueue<int> queue(1);
+    int value = 0;
+    EXPECT_FALSE(queue.pop(value, [] { return false; }));
+    EXPECT_TRUE(queue.push(42));
+    queue.close();
+    EXPECT_FALSE(queue.push(43));
+    ASSERT_TRUE(queue.pop(value, [] { return false; }));
+    EXPECT_EQ(42, value);
+    EXPECT_FALSE(queue.pop(value, [] { return false; }));
+}
+
+TEST(ThreadedCapture, DrainsQueuedPacketsBeforeRethrowingInputFailure) {
+    StrictMock<MockPacketSource> source;
+    IpPacketDecoder decoder;
+    std::ostringstream output;
+    StreamPacketSink sink(output);
+    EXPECT_CALL(source, next(_))
+        .WillOnce(DoAll(SetArgReferee<0>(ipv4(17)), Return(true)))
+        .WillOnce([](Packet&) -> bool { throw std::runtime_error("input failed"); });
+
+    EXPECT_THROW(run_threaded(source, decoder, sink, 0), std::invalid_argument);
+    EXPECT_THROW(run_threaded(source, decoder, sink, 1), std::runtime_error);
+    EXPECT_THAT(output.str(), HasSubstr("protocol=UDP(17)"));
+}
+
+TEST(CaptureMetrics, ReportsBeforeInputEndsAndMarksFinalInterval) {
+    StrictMock<MockPacketSource> source;
+    IpPacketDecoder decoder;
+    std::promise<void> reported;
+    auto first_report = reported.get_future();
+    unsigned live_intervals = 0;
+    unsigned final_intervals = 0;
+    EXPECT_CALL(source, next(_))
+        .WillOnce(DoAll(SetArgReferee<0>(ipv4(17)), Return(true)))
+        .WillOnce([&](Packet&) {
+            EXPECT_EQ(std::future_status::ready, first_report.wait_for(std::chrono::seconds(5)));
+            return false;
+        });
+    const auto metrics = run_metrics(source, decoder, 0,
+        [&](const ProtocolMetrics& interval, double, bool final) {
+            final_intervals += final;
+            if (!final) {
+                ++live_intervals;
+                if (interval.decoded > 0) {
+                    EXPECT_EQ(1u, interval.decoded);
+                    reported.set_value();
+                }
+            }
+        });
+    EXPECT_EQ(1u, metrics.decoded);
+    EXPECT_GE(live_intervals, 1u);
+    EXPECT_EQ(1u, final_intervals);
+}
+
+TEST(CaptureMetrics, PublishesAFullBatchAndClearsDrainedCounters) {
+    capture_pipeline::WorkerMetrics worker;
+    const PacketMetadata packet{IpVersion::v4, "192.0.2.1", "198.51.100.2", 17, 20};
+    for (unsigned i = 0; i < 63; ++i) {
+        EXPECT_TRUE(worker.record(true, packet));
+    }
+    ProtocolMetrics interval;
+    worker.drain(interval);
+    EXPECT_EQ(0u, interval.decoded);
+
+    EXPECT_TRUE(worker.record(false, packet));
+    worker.drain(interval);
+    EXPECT_EQ(63u, interval.decoded);
+    EXPECT_EQ(63u, interval.protocols[17]);
+    EXPECT_EQ(1u, interval.skipped);
+    EXPECT_EQ(1260u, interval.decoded_ip_bytes);
+
+    ProtocolMetrics next_interval;
+    worker.drain(next_interval);
+    EXPECT_EQ(0u, next_interval.decoded);
+    EXPECT_EQ(0u, next_interval.skipped);
 }
 
 }  // namespace

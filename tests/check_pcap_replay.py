@@ -23,7 +23,12 @@ class PcapReplayTest(unittest.TestCase):
                  "--packets", "4", "--write-pcap", str(capture)], check=True
             )
             command = [str(BINARY), "--pcap", str(capture)]
-            summary = subprocess.run(command, check=True, capture_output=True, text=True)
+            summary = subprocess.run(
+                [command[0], "--log-level", "debug", *command[1:]],
+                check=True, capture_output=True, text=True,
+            )
+            self.assertIn("PCAP header accepted (little endian)", summary.stderr)
+            self.assertIn(f'backend=pcap pcap="{capture}"', summary.stderr)
             self.assertIn("4 packets total", summary.stdout)
             self.assertIn("protocols=UDP(17)=2, No Next Header(59)=2", summary.stdout)
             self.assertIn("Mb/s IP session average", summary.stdout)
@@ -120,6 +125,59 @@ class PcapReplayTest(unittest.TestCase):
                                  capture_output=True, text=True)
         self.assertEqual(invalid.returncode, 2)
         self.assertIn("[error] cpp-sniffer: --log-level requires one value", invalid.stderr)
+
+    def test_cli_help_and_rejects_incompatible_flags(self):
+        binary = str(BINARY)
+        help_result = subprocess.run([binary, "--help"], check=True, capture_output=True, text=True)
+        self.assertIn("Usage: cpp-sniffer", help_result.stdout)
+        self.assertEqual(help_result.stderr, "")
+        for flags, status, diagnostic in (
+            ([], 2, "invalid command line"),
+            (["--log-level"], 2, "--log-level requires one value"),
+            (["--log-level", "info", "--log-level", "error", "--hex-stdin"], 2,
+             "--log-level requires one value"),
+            (["--metrics-only", "--packet-lines", "--hex-stdin"], 1,
+             "choose either metrics-only or packet-lines output"),
+            (["--top-traffic", "--packet-lines", "--hex-stdin"], 1,
+             "top-traffic requires summary output"),
+        ):
+            with self.subTest(flags=flags):
+                result = subprocess.run([binary, *flags], capture_output=True, text=True)
+                self.assertEqual(result.returncode, status)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(diagnostic, result.stderr)
+
+    def test_console_ranking_and_threaded_packet_output(self):
+        binary = str(BINARY)
+        packet = "450000140000000040110000c0000201c6336402\n"
+        ranked = subprocess.run([binary, "--top-traffic", "--hex-stdin"], input=packet,
+                                check=True, capture_output=True, text=True)
+        self.assertIn("Top source IPs", ranked.stdout)
+        self.assertIn("UDP(17) 192.0.2.1 -> 198.51.100.2 | 20 IP bytes | 1 packets", ranked.stdout)
+        empty = subprocess.run([binary, "--hex-stdin"], input="",
+                               check=True, capture_output=True, text=True)
+        self.assertIn("protocols=none", empty.stdout)
+
+        threaded = subprocess.run(
+            [binary, "--threaded", "--packet-lines", "--stats", "--log-level", "info", "--hex-stdin"],
+            input=packet * 32 + "4500\n", check=True, capture_output=True, text=True,
+        )
+        self.assertEqual(len(threaded.stdout.splitlines()), 32)
+        self.assertIn("capture_threads=2 output=packet-lines queue_capacity=64", threaded.stderr)
+        self.assertIn("packets_read=33 decoded=32 skipped=1 unprocessed=0", threaded.stderr)
+
+    def test_live_backend_reports_unknown_interface_without_capture_privileges(self):
+        for backend, flags in (("cooked", []), ("raw", ["--raw"])):
+            with self.subTest(backend=backend):
+                name = "packetlens-interface-name-too-long"
+                result = subprocess.run(
+                    [str(BINARY), "--log-level", "debug", *flags, name],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(f'backend={backend} interface="{name}"', result.stderr)
+                self.assertIn(f"[error] cpp-sniffer: {name}", result.stderr)
 
     def test_traffic_rankings_merge_workers_and_distinguish_ports(self):
         ipv4 = "4500001c0000000040110000c0000201c6336402"
