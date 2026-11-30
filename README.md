@@ -412,6 +412,13 @@ CLI, the example configuration, and this README. To run the packaged
 CLI on Ubuntu 24.04, install `libspdlog1.12`. To build the archive
 locally, run `make package` and look in `build/`.
 
+After a pull request merges into `main` and verification passes, CI publishes
+the tested Linux archive to [GitHub Releases](https://github.com/sammy-9930/PacketLens/releases).
+A normal merge bumps the minor version, for example `v0.1.0` to `v0.2.0`.
+For a breaking change, add the `release:major` label to the pull request
+**before merging**. This bumps the major version and resets minor and patch,
+for example `v0.2.0` to `v1.0.0`.
+
 Successful runs on `main` also publish the CLI container to
 [GitHub Packages](https://github.com/users/sammy-9930/packages/container/package/packetlens),
 tagged with the commit SHA and `latest`. For a package that requires sign-in,
