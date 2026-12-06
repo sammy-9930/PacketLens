@@ -23,7 +23,7 @@ public:
     explicit BatchedWorkerOutput(BoundedQueue<ResultBatch>& results) : results_(results) {}
 
     // Append one result and publish a full batch. A decoded result takes ownership of metadata.
-    bool record(bool decoded, PacketMetadata& metadata);
+    bool record(bool decoded, PacketMetadata& metadata, const Packet&);
     // Hand off a partial batch. Return false if the writer queue has closed.
     bool publish();
 

@@ -9,6 +9,7 @@
 #include <gmock/gmock.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -20,6 +21,7 @@ TEST(HexPacketSource, ReadsMixedCaseAndFinalRecordWithoutNewline) {
     HexPacketSource source(input);
     Packet packet{};
 
+    EXPECT_FALSE(source.has_capture_timestamps());
     ASSERT_TRUE(source.next(packet));
     EXPECT_EQ(0x0800, packet.ether_type);
     EXPECT_EQ((std::vector<std::uint8_t>{0x4a, 0xbc}), packet.bytes);
@@ -110,6 +112,48 @@ TEST(PcapPacketSource, ReadsBigEndianAndReportsMalformedEthernetAndEof) {
     EXPECT_THAT(log.str(), testing::HasSubstr("PCAP header accepted (big endian)"));
     EXPECT_THAT(log.str(), testing::HasSubstr("Ethernet header is truncated"));
     EXPECT_THAT(log.str(), testing::HasSubstr("PCAP replay reached end of input"));
+}
+
+TEST(PcapPacketSource, ReadsCaptureSecondsAndValidatesFractionsInAllPcapFormats) {
+    constexpr std::uint32_t capture_second = 0x01234567;
+    TemporaryInput fixture;
+    for (bool nanoseconds : {false, true}) {
+        for (bool little_endian : {false, true}) {
+            SCOPED_TRACE(testing::Message() << "nanoseconds=" << nanoseconds
+                                            << ", little_endian=" << little_endian);
+            auto header = pcap_header();
+            if (nanoseconds) {
+                header[2] = '\x3c';
+                header[3] = '\x4d';
+            }
+            if (little_endian) {
+                std::reverse(header.begin(), header.begin() + 4);
+                std::swap(header[4], header[5]);
+                std::swap(header[6], header[7]);
+                std::reverse(header.begin() + 16, header.begin() + 20);
+                std::reverse(header.begin() + 20, header.end());
+            }
+
+            const auto make_record = [&](std::uint32_t fraction) {
+                auto record = pcap_record(0, 0);
+                for (unsigned byte = 0; byte < 4; ++byte) {
+                    const unsigned index = little_endian ? byte : 3 - byte;
+                    record[index] = static_cast<char>((capture_second >> (8 * byte)) & 0xff);
+                    record[4 + index] = static_cast<char>((fraction >> (8 * byte)) & 0xff);
+                }
+                return record;
+            };
+            const std::uint32_t limit = nanoseconds ? 1000000000 : 1000000;
+            PcapPacketSource source(fixture.write(header + make_record(limit - 1) + make_record(limit)));
+            const PacketSource& backend = source;
+            EXPECT_TRUE(backend.has_capture_timestamps());
+            Packet packet{};
+            ASSERT_TRUE(source.next(packet));
+            EXPECT_EQ(capture_second, packet.capture_second);
+            EXPECT_EQ(0, packet.ether_type);
+            EXPECT_THROW(source.next(packet), std::runtime_error);
+        }
+    }
 }
 
 TEST(PcapPacketSource, RejectsMalformedHeadersAndRecords) {

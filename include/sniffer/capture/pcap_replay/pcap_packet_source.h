@@ -14,6 +14,7 @@ public:
     explicit PcapPacketSource(const std::string& path, Logger* logger = nullptr);
     // Read the next record and strip Ethernet framing. Return false at clean EOF.
     bool next(Packet& packet) override;
+    bool has_capture_timestamps() const override { return true; }
 
 private:
     // Read a field using the byte order declared by the PCAP file.
@@ -23,6 +24,7 @@ private:
     std::string path_;
     Logger* logger_;
     bool little_endian_ = false;
+    unsigned timestamp_fraction_limit_ = 1000000;
     unsigned snap_length_ = 0;
     std::vector<std::uint8_t> frame_;
 };

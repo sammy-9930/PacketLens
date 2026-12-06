@@ -1,7 +1,8 @@
 #ifndef SNIFFER_PIPELINE_TIMED_METRICS_H
 #define SNIFFER_PIPELINE_TIMED_METRICS_H
 
-#include "sniffer/sniffer.h"
+#include "interval_counters.h"
+#include "metrics_output.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -13,20 +14,11 @@
 namespace capture_pipeline {
 
 // Each decoder accumulates locally and publishes batches into its own slot.
-class WorkerMetrics {
+class WorkerMetrics final : public MetricsWorker {
 public:
     // Update the worker-local counters and publish when the batch reaches 64 packets.
-    bool record(bool decoded, const PacketMetadata& metadata) {
-        if (decoded) {
-            ++pending_.decoded;
-            pending_.decoded_ip_bytes += metadata.length;
-            ++pending_.protocols.at(metadata.protocol);
-            if (track_traffic_) {
-                record_traffic(metadata);
-            }
-        } else {
-            ++pending_.skipped;
-        }
+    bool record(bool decoded, const PacketMetadata& metadata, const Packet&) override {
+        IntervalCounters::record(pending_, decoded, metadata, track_traffic_);
         if (pending_.decoded + pending_.skipped >= 64) {
             publish();
         }
@@ -34,12 +26,12 @@ public:
     }
 
     // Transfer local counts into this worker’s shared slot under its mutex.
-    bool publish() {
+    bool publish() override {
         if (pending_.decoded == 0 && pending_.skipped == 0) {
             return true;
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        add(published_, pending_);
+        IntervalCounters::add(published_, pending_);
         pending_ = {};
         return true;
     }
@@ -51,62 +43,19 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             std::swap(snapshot, published_);
         }
-        add(interval, snapshot);
+        IntervalCounters::add(interval, snapshot);
     }
 
     void track_traffic(bool enabled) { track_traffic_ = enabled; }
 
 private:
-    void record_traffic(const PacketMetadata& packet) {
-        const auto count = [&](TrafficCount& entry) {
-            ++entry.packets;
-            entry.bytes += packet.length;
-        };
-        count(pending_.sources[packet.source]);
-        count(pending_.destinations[packet.destination]);
-
-        const auto endpoint = [&](const std::string& address, unsigned port) {
-            if (!packet.has_ports) {
-                return address;
-            }
-            const auto suffix = ":" + std::to_string(port);
-            return packet.version == IpVersion::v6 ? "[" + address + "]" + suffix
-                                                  : address + suffix;
-        };
-        const auto flow = std::string(protocol_name(packet.protocol)) + "(" + std::to_string(packet.protocol)
-            + ") " + endpoint(packet.source, packet.source_port) + " -> "
-            + endpoint(packet.destination, packet.destination_port);
-        count(pending_.flows[flow]);
-    }
-
-    static void merge_counts(TrafficCounts& target, const TrafficCounts& delta) {
-        for (const auto& item : delta) {
-            auto& count = target[item.first];
-            count.packets += item.second.packets;
-            count.bytes += item.second.bytes;
-        }
-    }
-
-    // Add packet, byte, and protocol counts from one snapshot into another.
-    static void add(ProtocolMetrics& target, const ProtocolMetrics& delta) {
-        target.decoded += delta.decoded;
-        target.skipped += delta.skipped;
-        target.decoded_ip_bytes += delta.decoded_ip_bytes;
-        for (std::size_t i = 0; i < target.protocols.size(); ++i) {
-            target.protocols[i] += delta.protocols[i];
-        }
-        merge_counts(target.sources, delta.sources);
-        merge_counts(target.destinations, delta.destinations);
-        merge_counts(target.flows, delta.flows);
-    }
-
     bool track_traffic_ = false;
     std::mutex mutex_;
     ProtocolMetrics pending_;  // Owned by the worker.
     ProtocolMetrics published_;  // Shared with the reporter under mutex_.
 };
 
-class TimedMetrics {
+class TimedMetrics final : public MetricsOutput {
 public:
     // Allocate one slot per decoder and start the periodic reporter.
     TimedMetrics(unsigned slots, const MetricsReporter& reporter, bool track_traffic)
@@ -118,16 +67,16 @@ public:
     }
 
     // Stop and join the reporter if the caller exits before finish.
-    ~TimedMetrics() { join(); }
+    ~TimedMetrics() override { join(); }
 
     // Return the counters owned by the worker at this index.
-    WorkerMetrics& worker(unsigned index) { return slots_[index]; }
+    WorkerMetrics& worker(unsigned index) override { return slots_[index]; }
 
     // Decoders can still publish their partial counters after input is cancelled.
-    void cancel() {}
+    void cancel() override {}
 
     // Join after the final interval, then return totals or propagate a reporter failure.
-    void finish(CaptureMetrics& metrics) {
+    void finish(CaptureMetrics& metrics) override {
         join();
         if (error_) {
             std::rethrow_exception(error_);

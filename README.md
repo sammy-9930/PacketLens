@@ -1,6 +1,7 @@
 # PacketLens
 
 [Play the demo](https://sammy-9930.github.io/PacketLens/) · [View the architecture](#architecture) ·
+[Open a PCAP in the dashboard](#open-a-pcap-in-the-dashboard) ·
 [Reproduce the queue benchmark](#per-worker-queue-capacity) · [Build and capture](#build-and-capture)
 
 PacketLens is a C++ based sniffer that captures IPv4 and IPv6 packets on one Linux network interface and
@@ -56,7 +57,7 @@ throughput. Rates include decoded IP headers and payloads.
 | Default | Periodic throughput and packet counts, plus a final summary. |
 | `--packet-lines` | One line per decoded IP packet with its addresses, protocol, and length. |
 | `--stats` | Adds a detailed session summary on stderr when capture ends. |
-| `--metrics-only` | JSON interval summaries on stdout for dashboard import. A short replay may only produce the final line. |
+| `--metrics-only` | One JSON object per reporting interval on stdout, in JSON Lines format for dashboard import. |
 
 Run this example without capture privileges to see the final summary
 immediately.
@@ -107,8 +108,7 @@ are grouped by address pair and protocol. Reverse traffic is a separate flow.
 
 Open `capture.jsonl` in `demo/index.html` and select an interval to see
 its rankings. Tracking is opt-in because it stores counters for the distinct
-endpoints and flows seen in each reporting interval. PCAP replay intervals
-still follow processing time.
+endpoints and flows seen in each reporting interval. PCAP replay rankings use the capture-time intervals described below.
 
 ## Unit tests
 
@@ -160,7 +160,7 @@ flowchart LR
     C -->|"Multiple capture threads"| D["One bounded input queue per worker"]
     D --> E
     E --> F["Per-worker counters"]
-    F --> G["Periodic reporter"]
+    F --> G["Metrics reporter"]
     G --> H["Console summary"]
     G --> I["JSONL recording"]
     I --> J["Browser dashboard"]
@@ -188,8 +188,8 @@ flowchart LR
    workers batch results for a [dedicated writer](src/capture/pipeline/packet_output.cpp).
    The writer prints each record, and output can differ from capture order.
 
-The periodic reporter and threaded packet writer each use a separate
-thread outside the configured capture thread count. The pipeline owners
+The live and hex metrics reporter and the threaded packet writer each use
+a separate thread outside the configured capture thread count. The pipeline owners
 close queues or signal completion and join their threads during shutdown.
 The browser dashboard reads a saved metrics file or its bundled synthetic
 trace.
@@ -375,22 +375,39 @@ root-level `docs/` directory and select **/docs** as the publishing source.
 
 [GitHub Pages publishing instructions](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
-### Record per-worker metrics for the dashboard
+### Open a PCAP in the dashboard
 
-Use `--metrics-only` (or `metrics_only = true` in the config) to write
-newline-delimited JSON to stdout. A timer merges per-worker counters about
-once a second and emits a final interval on exit. Each interval records its
-actual duration, decoded IP bytes, decoded and skipped packet counts, and a
-count per IP protocol number. The timer uses one thread in addition to the
-configured capture and decoder threads.
+A PCAP is a saved packet capture. From the PacketLens directory, run the
+binary with `--pcap` to analyze the file and `--metrics-only` to export its
+traffic summaries for the dashboard. Replace `sample.pcap` with the path to
+your capture.
 
 ```sh
-./cpp-sniffer --threaded --metrics-only --pcap sample.pcap > capture.jsonl
+./cpp-sniffer --metrics-only --top-traffic --pcap sample.pcap > capture.jsonl
 ```
 
-Open `demo/index.html` and select `capture.jsonl` under **Open metrics file**. The browser reads the saved file locally. The bundled sample
-trace is still available from the same page.
+1. Open [demo/index.html](demo/index.html) in your browser.
+2. Click **Open metrics file** and select `capture.jsonl`.
+3. Press **Play** or drag the timeline slider to inspect throughput, packet
+   counts by protocol, and the busiest flows for each interval.
 
+`capture.jsonl` is a JSON Lines file. Each line contains one interval's
+duration, decoded IP bytes, packet counts, and counts by IP protocol.
+`--top-traffic` adds the busiest endpoints and flows. For a readable summary
+in the terminal, run `./cpp-sniffer --pcap sample.pcap`.
+
+The PCAP timeline uses the timestamps stored in the capture. If a UDP burst
+was recorded 10 seconds after a TCP burst, their intervals appear 10 seconds
+apart in the dashboard even when PacketLens finishes reading the file in
+milliseconds. Output starts at the earliest recorded second, with a one-second
+interval for each occupied second and a single zero-traffic interval for each
+continuous idle gap. PacketLens emits the intervals in timestamp order after
+reading the file. Memory usage grows with the number of occupied seconds and,
+when tracking top traffic, the distinct endpoints and flows in each second.
+
+Live capture and hex replay use elapsed processing time for their intervals.
+The `--stats` summary measures processing performance for all backends. In a
+config file, set `metrics_only = true` to enable JSON Lines output.
 
 ### Pull request workflow
 

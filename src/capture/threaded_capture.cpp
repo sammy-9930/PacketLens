@@ -4,6 +4,7 @@
 #include "pipeline/worker_queues.h"
 #include "pipeline/packet_output.h"
 #include "pipeline/timed_metrics.h"
+#include "pipeline/capture_time_metrics.h"
 
 #include <sched.h>
 
@@ -15,6 +16,8 @@
 
 namespace {
 
+using capture_pipeline::CaptureTimeMetrics;
+using capture_pipeline::MetricsOutput;
 using capture_pipeline::WorkerQueues;
 using capture_pipeline::PacketOutput;
 using capture_pipeline::TimedMetrics;
@@ -82,7 +85,7 @@ CaptureMetrics run_workers(PacketSource& source, const PacketDecoder& decoder,
         PacketMetadata metadata{};
         while (input.pop(packet, publish)) {
             const bool decoded = decoder.decode(packet, metadata);
-            if (!result.record(decoded, metadata)) {
+            if (!result.record(decoded, metadata, packet)) {
                 return;
             }
         }
@@ -115,6 +118,26 @@ CaptureMetrics run_workers(PacketSource& source, const PacketDecoder& decoder,
     }
     metrics.queue_high_water = queue.high_water();
     metrics.queue_waits = queue.waits();
+    return metrics;
+}
+
+CaptureMetrics collect_metrics(PacketSource& source, const PacketDecoder& decoder,
+                               unsigned workers, std::size_t queue_capacity, MetricsOutput& output) {
+    if (workers) {
+        WorkerQueues queue(workers, queue_capacity);
+        return run_workers(source, decoder, workers, queue, output);
+    }
+
+    CaptureMetrics metrics;
+    Packet packet{};
+    PacketMetadata metadata{};
+    auto& counters = output.worker(0);
+    while (source.next(packet)) {
+        ++metrics.packets_read;
+        counters.record(decoder.decode(packet, metadata), metadata, packet);
+        counters.publish();
+    }
+    output.finish(metrics);
     return metrics;
 }
 
@@ -152,21 +175,10 @@ CaptureMetrics run_metrics(PacketSource& source, const PacketDecoder& decoder,
                            unsigned workers, const MetricsReporter& reporter,
                            std::size_t queue_capacity, bool track_traffic, Logger* logger) {
     if (logger) logger->debug(workers ? "threaded metrics started" : "inline metrics started");
+    if (source.has_capture_timestamps()) {
+        CaptureTimeMetrics output(workers ? workers : 1, reporter, track_traffic);
+        return collect_metrics(source, decoder, workers, queue_capacity, output);
+    }
     TimedMetrics output(workers ? workers : 1, reporter, track_traffic);
-    if (workers) {
-        WorkerQueues queue(workers, queue_capacity);
-        return run_workers(source, decoder, workers, queue, output);
-    }
-
-    CaptureMetrics metrics;
-    Packet packet{};
-    PacketMetadata metadata{};
-    auto& counters = output.worker(0);
-    while (source.next(packet)) {
-        ++metrics.packets_read;
-        counters.record(decoder.decode(packet, metadata), metadata);
-        counters.publish();
-    }
-    output.finish(metrics);
-    return metrics;
+    return collect_metrics(source, decoder, workers, queue_capacity, output);
 }
