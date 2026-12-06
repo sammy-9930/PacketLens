@@ -45,12 +45,13 @@ struct ProtocolMetrics {
     TrafficCounts flows;
 };
 
-// The callback receives interval totals, actual elapsed seconds, and a final marker.
+// The callback receives interval totals, interval duration in seconds, and a final marker.
 using MetricsReporter = std::function<void(const ProtocolMetrics&, double, bool)>;
 
 constexpr std::size_t default_worker_queue_capacity = 64;
 
-// Zero workers decodes on the receiving thread. Reporting uses its own timer thread.
+// Zero workers decodes on the receiving thread. Timestamped sources report after replay.
+// Other sources report periodically on a separate timer thread.
 CaptureMetrics run_metrics(PacketSource& source, const PacketDecoder& decoder,
                            unsigned workers, const MetricsReporter& reporter,
                            std::size_t queue_capacity = default_worker_queue_capacity,

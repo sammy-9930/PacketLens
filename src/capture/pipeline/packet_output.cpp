@@ -5,7 +5,7 @@
 
 namespace capture_pipeline {
 
-bool BatchedWorkerOutput::record(bool decoded, PacketMetadata& metadata) {
+bool BatchedWorkerOutput::record(bool decoded, PacketMetadata& metadata, const Packet&) {
     constexpr std::size_t batch_size = 16;
     if (batch_.empty()) {
         batch_.reserve(batch_size);

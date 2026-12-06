@@ -2,6 +2,7 @@
 #include "sniffer/logger.h"
 #include "mocks/packet_pipeline.h"
 #include "../src/capture/pipeline/bounded_queue.h"
+#include "../src/capture/pipeline/capture_time_metrics.h"
 #include "../src/capture/pipeline/timed_metrics.h"
 #include "sniffer/capture/hex_replay/hex_packet_source.h"
 
@@ -10,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <future>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -471,13 +473,13 @@ TEST(CaptureMetrics, PublishesAFullBatchAndClearsDrainedCounters) {
     capture_pipeline::WorkerMetrics worker;
     const PacketMetadata packet{IpVersion::v4, "192.0.2.1", "198.51.100.2", 17, 20};
     for (unsigned i = 0; i < 63; ++i) {
-        EXPECT_TRUE(worker.record(true, packet));
+        EXPECT_TRUE(worker.record(true, packet, Packet{}));
     }
     ProtocolMetrics interval;
     worker.drain(interval);
     EXPECT_EQ(0u, interval.decoded);
 
-    EXPECT_TRUE(worker.record(false, packet));
+    EXPECT_TRUE(worker.record(false, packet, Packet{}));
     worker.drain(interval);
     EXPECT_EQ(63u, interval.decoded);
     EXPECT_EQ(63u, interval.protocols[17]);
@@ -488,6 +490,69 @@ TEST(CaptureMetrics, PublishesAFullBatchAndClearsDrainedCounters) {
     worker.drain(next_interval);
     EXPECT_EQ(0u, next_interval.decoded);
     EXPECT_EQ(0u, next_interval.skipped);
+}
+
+TEST(CaptureTimeMetrics, MergesWorkerCountersInTimestampOrderWithSparseGaps) {
+    struct Report {
+        ProtocolMetrics metrics;
+        double duration;
+        bool final;
+    };
+    std::vector<Report> reports;
+    const MetricsReporter reporter = [&](const ProtocolMetrics& metrics, double duration, bool final) {
+        reports.push_back({metrics, duration, final});
+    };
+    capture_pipeline::CaptureTimeMetrics capture_time(2, reporter, true);
+    capture_pipeline::MetricsOutput& output = capture_time;
+    auto& first_worker = output.worker(0);
+    auto& second_worker = output.worker(1);
+    const PacketMetadata udp{IpVersion::v4, "192.0.2.1", "198.51.100.2", 17, 20};
+    constexpr auto last_second = std::numeric_limits<std::uint32_t>::max();
+
+    ASSERT_TRUE(first_worker.record(false, udp, Packet{0, {}, last_second}));
+    ASSERT_TRUE(second_worker.record(true, udp, Packet{0, {}, 0}));
+    ASSERT_TRUE(first_worker.record(true, udp, Packet{0, {}, 0}));
+    ASSERT_TRUE(first_worker.publish());
+    ASSERT_TRUE(second_worker.publish());
+    EXPECT_TRUE(reports.empty());
+
+    CaptureMetrics totals;
+    output.finish(totals);
+
+    ASSERT_EQ(3u, reports.size());
+    EXPECT_DOUBLE_EQ(1.0, reports[0].duration);
+    EXPECT_EQ(2u, reports[0].metrics.protocols[17]);
+    EXPECT_EQ(40u, reports[0].metrics.decoded_ip_bytes);
+    EXPECT_EQ(2u, reports[0].metrics.sources.at(udp.source).packets);
+    EXPECT_FALSE(reports[0].final);
+    EXPECT_DOUBLE_EQ(last_second - 1.0, reports[1].duration);
+    EXPECT_EQ(0u, reports[1].metrics.decoded);
+    EXPECT_EQ(0u, reports[1].metrics.skipped);
+    EXPECT_FALSE(reports[1].final);
+    EXPECT_DOUBLE_EQ(1.0, reports[2].duration);
+    EXPECT_EQ(1u, reports[2].metrics.skipped);
+    EXPECT_TRUE(reports[2].final);
+    EXPECT_EQ(2u, totals.decoded);
+    EXPECT_EQ(1u, totals.skipped);
+    EXPECT_EQ(40u, totals.decoded_ip_bytes);
+}
+
+TEST(CaptureTimeMetrics, EmitsOneEmptyFinalIntervalForAnEmptyCapture) {
+    unsigned calls = 0;
+    const MetricsReporter reporter = [&](const ProtocolMetrics& interval, double duration, bool final) {
+        ++calls;
+        EXPECT_TRUE(final);
+        EXPECT_GT(duration, 0.0);
+        EXPECT_EQ(0u, interval.decoded);
+        EXPECT_EQ(0u, interval.skipped);
+        EXPECT_EQ(0u, interval.decoded_ip_bytes);
+    };
+    capture_pipeline::CaptureTimeMetrics output(1, reporter, false);
+    CaptureMetrics totals;
+    output.finish(totals);
+    EXPECT_EQ(1u, calls);
+    EXPECT_EQ(0u, totals.decoded);
+    EXPECT_EQ(0u, totals.skipped);
 }
 
 }  // namespace

@@ -23,6 +23,9 @@ PcapPacketSource::PcapPacketSource(const std::string& path, Logger* logger)
         read_unsigned(header + 20, 4) != 1) {
         throw std::runtime_error(path + ": expected PCAP 2.4 with Ethernet link type");
     }
+    if (magic == 0x4d3cb2a1 || magic == 0xa1b23c4d) {
+        timestamp_fraction_limit_ = 1000000000;
+    }
     snap_length_ = read_unsigned(header + 16, 4);
     if (logger_) {
         logger_->debug(little_endian_ ? "PCAP header accepted (little endian)"
@@ -47,6 +50,9 @@ bool PcapPacketSource::next(Packet& packet) {
         }
         throw std::runtime_error(path_ + ": incomplete PCAP record header");
     }
+    if (read_unsigned(record + 4, 4) >= timestamp_fraction_limit_) {
+        throw std::runtime_error(path_ + ": invalid PCAP timestamp fraction");
+    }
     const auto captured = read_unsigned(record + 8, 4);
     const auto original = read_unsigned(record + 12, 4);
     // Allow jumbo frames while bounding allocation from untrusted record lengths.
@@ -62,5 +68,6 @@ bool PcapPacketSource::next(Packet& packet) {
         packet.ether_type = 0;
         packet.bytes.clear();
     }
+    packet.capture_second = read_unsigned(record, 4);
     return true;
 }

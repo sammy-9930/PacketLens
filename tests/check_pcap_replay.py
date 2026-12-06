@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,41 @@ class PcapReplayTest(unittest.TestCase):
                                      capture_output=True, text=True)
             self.assertEqual(invalid.returncode, 1)
             self.assertIn("queue_capacity must be a positive integer", invalid.stderr)
+
+    def test_pcap_metrics_follow_capture_timestamps(self):
+        ethernet = bytes.fromhex("0000000000000000000000000800")
+        udp = ethernet + bytes.fromhex("450000140000000040110000c0000201c6336402")
+        tcp = ethernet + bytes.fromhex("450000140000000040060000c0000201c6336402")
+
+        with tempfile.TemporaryDirectory() as folder:
+            capture = Path(folder) / "timestamps.pcap"
+            for endian, magic, fraction in (("<", 0xA1B2C3D4, 999_999),
+                                            (">", 0xA1B23C4D, 999_999_999)):
+                # Start near a second boundary and put the second burst out of file order.
+                with capture.open("wb") as output:
+                    output.write(struct.pack(endian + "IHHIIII", magic, 2, 4, 0, 0, 65535, 1))
+                    for second, tick, frame in ((100, fraction, udp), (110, 0, tcp),
+                                                (100, fraction, udp), (110, 1, b"")):
+                        output.write(struct.pack(endian + "IIII", second, tick, len(frame), len(frame)))
+                        output.write(frame)
+
+                for flags in ([], ["--threaded"]):
+                    with self.subTest(endian=endian, flags=flags):
+                        replay = subprocess.run(
+                            [str(BINARY), *flags, "--stats", "--top-traffic", "--metrics-only",
+                             "--pcap", str(capture)],
+                            check=True, capture_output=True, text=True,
+                        )
+                        first, gap, last = map(json.loads, replay.stdout.splitlines())
+                        self.assertEqual([i["seconds"] for i in (first, gap, last)], [1, 9, 1])
+                        self.assertEqual(first["protocols"], {"17": 2})
+                        self.assertEqual(first["top_flows"][0]["packets"], 2)
+                        self.assertEqual(gap["protocols"], {})
+                        self.assertEqual(gap["bytes"], 0)
+                        self.assertEqual(last["protocols"], {"6": 1})
+                        self.assertEqual(last["skipped"], 1)
+                        self.assertEqual([i["final"] for i in (first, gap, last)], [False, False, True])
+                        self.assertIn("packets_read=4 decoded=3 skipped=1 unprocessed=0", replay.stderr)
 
     def test_logging_keeps_metrics_on_stdout(self):
         binary = str(BINARY)
